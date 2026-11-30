@@ -30,6 +30,7 @@ The project covers the full lifecycle: contract design, unit testing to full cov
 | **Source** | Verified on [Etherscan](https://sepolia.etherscan.io/address/0x291Fb1E7eC8F4CB69367b30EfFC3765012cc3fd4#code) · Sourcify `exact_match` |
 | **Deploy block** | `12242302` |
 | **Owner** | `0xd50AD0c396b2Ec3e998EB6Bf0400D0d786693818` |
+| **Dashboard** | [freemarx.github.io/Kali-Web3-Platform](https://freemarx.github.io/Kali-Web3-Platform/) |
 
 ## Contract rules
 
@@ -166,7 +167,7 @@ Fund the faucet by sending Sepolia ETH to the deployed address.
 - [x] Sepolia deployment and source verification
 - [x] On-chain claim, cooldown and pause tests
 - [x] MetaMask dashboard
-- [ ] Public hosting for the dashboard
+- [x] Public hosting for the dashboard
 - [ ] Multi-wallet end-to-end testing
 - [ ] Independent security review
 
