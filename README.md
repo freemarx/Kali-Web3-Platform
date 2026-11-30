@@ -86,7 +86,7 @@ Kali-Web3-Platform/
 **Requirements:** [Foundry](https://getfoundry.sh), Git, and a Sepolia RPC endpoint.
 
 ```bash
-git clone --recursive https://github.com/<your-username>/Kali-Web3-Platform.git
+git clone --recursive https://github.com/freemarx/Kali-Web3-Platform.git
 cd Kali-Web3-Platform/contracts/foundry
 
 forge build
