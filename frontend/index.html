@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Kali Web3 Faucet · Sepolia</title>
+<title>Kali Web3 Faucet v2 · Sepolia</title>
 <style>
   :root {
     --bg: #0a0b0d;
@@ -22,13 +22,13 @@
     --mono: ui-monospace, "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace;
   }
   * { box-sizing: border-box; }
-  html, body { margin: 0; background: var(--bg); color: var(--text); }
+  html, body { margin: 0; background: var(--bg); color: var(--text); overflow-x: hidden; }
   body {
     font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
     font-size: 15px; line-height: 1.5;
     min-height: 100vh;
   }
-  .wrap { max-width: 960px; margin: 0 auto; padding: 28px 20px 60px; }
+  .wrap { width: 100%; max-width: 960px; margin: 0 auto; padding: 28px 20px 60px; }
 
   header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 28px; flex-wrap: wrap; }
   .brand { display: flex; align-items: center; gap: 12px; }
@@ -156,7 +156,7 @@
       <div class="logo">K</div>
       <div>
         <h1>Kali Web3 Faucet</h1>
-        <p>Ethereum Sepolia testnet</p>
+        <p>Ethereum Sepolia testnet · v2</p>
       </div>
     </div>
     <div class="head-right">
@@ -164,6 +164,10 @@
       <button id="connectBtn" class="btn-primary">Connect MetaMask</button>
     </div>
   </header>
+
+  <div id="cfgBanner" class="banner">
+    <span>Alamat kontrak v2 belum diisi di file ini. Jalankan langkah update alamat setelah deploy.</span>
+  </div>
 
   <div id="netBanner" class="banner">
     <span>MetaMask kamu tidak berada di jaringan Sepolia.</span>
@@ -173,7 +177,7 @@
   <section class="stats">
     <div class="stat"><div class="label">Saldo faucet</div><div class="value" id="sBalance">–</div></div>
     <div class="stat"><div class="label">Per claim</div><div class="value" id="sClaim">–</div></div>
-    <div class="stat"><div class="label">Cooldown</div><div class="value" id="sCooldown">–</div></div>
+    <div class="stat"><div class="label">Sisa hari ini</div><div class="value" id="sRemaining">–</div></div>
     <div class="stat" id="sStatusBox"><div class="label">Status</div><div class="value" id="sStatus">–</div></div>
   </section>
 
@@ -198,6 +202,9 @@
       <div class="row"><span class="k">Alamat</span><span class="v" id="cAddr"></span></div>
       <div class="row"><span class="k">Owner</span><span class="v" id="cOwner">–</span></div>
       <div class="row"><span class="k">Maks. per claim</span><span class="v" id="cMax">–</span></div>
+      <div class="row"><span class="k">Cooldown per alamat</span><span class="v" id="cCooldown">–</span></div>
+      <div class="row"><span class="k">Kuota harian</span><span class="v" id="cCap">–</span></div>
+      <div class="row"><span class="k">Mode claim</span><span class="v" id="cMode">–</span></div>
       <div class="row"><span class="k">Source code</span><span class="v"><a id="cCode" target="_blank" rel="noopener">Terverifikasi ✓</a></span></div>
       <div class="divider" style="margin-top:14px"></div>
       <div class="field" style="margin-bottom:0">
@@ -227,6 +234,14 @@
           </div>
           <div class="hint" id="newAmtHint">Maksimum –</div>
         </div>
+        <div class="field">
+          <label for="newCap">Kuota claim per hari (semua alamat)</label>
+          <div class="inline">
+            <input id="newCap" type="text" inputmode="numeric" placeholder="20" />
+            <button id="setCapBtn" class="btn-ghost">Simpan</button>
+          </div>
+          <div class="hint" id="newCapHint">1 – 1000</div>
+        </div>
       </div>
       <div>
         <div class="field">
@@ -234,6 +249,14 @@
           <input id="wdTo" type="text" placeholder="0x…" style="width:100%; margin-bottom:8px" />
           <button id="wdBtn" class="btn-danger" style="width:100%">Withdraw semua</button>
           <div class="hint">Klik dua kali untuk konfirmasi. Faucet akan kosong.</div>
+        </div>
+        <div class="field">
+          <label for="newSigner">Signer backend (verifikasi anti-bot)</label>
+          <div class="inline">
+            <input id="newSigner" type="text" placeholder="0x… atau kosong untuk mematikan" />
+            <button id="setSignerBtn" class="btn-ghost">Simpan</button>
+          </div>
+          <div class="hint" id="signerHint">Kosong = claim terbuka. Diisi = claim wajib tanda tangan backend.</div>
         </div>
       </div>
     </div>
@@ -256,16 +279,33 @@
 import { ethers } from "https://cdn.jsdelivr.net/npm/ethers@6.13.4/dist/ethers.min.js";
 
 // ── Konfigurasi ────────────────────────────────────────────────
-const CONTRACT = "0x291Fb1E7eC8F4CB69367b30EfFC3765012cc3fd4";
+const CONTRACT = "0xAC89d973fB383107dbA4d273399f5b0ECFd24ce7"; // diisi otomatis setelah deploy
 const CHAIN_ID = 11155111n;
 const CHAIN_HEX = "0xaa36a7";
 const PUBLIC_RPC = "https://ethereum-sepolia-rpc.publicnode.com"; // hanya untuk baca data saat wallet belum terhubung
 const EXPLORER = "https://sepolia.etherscan.io";
-const DEPLOY_BLOCK = 12242302; // blok saat kontrak di-deploy; aktivitas dicari mulai dari sini
+const DEPLOY_BLOCK = 12250993; // diisi otomatis setelah deploy; aktivitas dicari mulai dari blok ini
+const BACKEND_URL = ""; // nanti: URL backend yang menerbitkan izin claim (mode signature)
 const LOG_CHUNK = 2000;        // RPC publik membatasi rentang getLogs, jadi dicari per potongan
 
 const ABI = [
   "function COOLDOWN() view returns (uint256)",
+  "function dailyCap() view returns (uint256)",
+  "function claimsRemainingToday() view returns (uint256)",
+  "function signer() view returns (address)",
+  "function nextClaimAt(address) view returns (uint256)",
+  "function claimWithSignature(uint256 deadline, bytes signature)",
+  "function setDailyCap(uint256 newCap)",
+  "function setSigner(address newSigner)",
+  "event DailyCapChanged(uint256 oldCap, uint256 newCap)",
+  "event SignerChanged(address indexed oldSigner, address indexed newSigner)",
+  "error FaucetNotPaused()",
+  "error DailyCapReached(uint256 resetsAt)",
+  "error ContractCallerNotAllowed()",
+  "error SignatureRequired()",
+  "error SignatureNotEnabled()",
+  "error SignatureExpired(uint256 deadline)",
+  "error InvalidSignature()",
   "function MAX_CLAIM_AMOUNT() view returns (uint256)",
   "function claimAmount() view returns (uint256)",
   "function hasClaimed(address) view returns (bool)",
@@ -297,7 +337,9 @@ const iface = new ethers.Interface(ABI);
 // ── State ──────────────────────────────────────────────────────
 const readProvider = new ethers.JsonRpcProvider(PUBLIC_RPC, Number(CHAIN_ID), { staticNetwork: true });
 let browserProvider = null, signer = null, account = null, onSepolia = false;
-let state = { owner: null, claimAmount: 0n, max: 0n, cooldown: 0n, paused: false, balance: 0n, availableAt: 0n };
+let state = { owner: null, claimAmount: 0n, max: 0n, cooldown: 0n, paused: false, balance: 0n, availableAt: 0n,
+  dailyCap: 0n, remaining: 0n, gateSigner: ethers.ZeroAddress };
+const CONFIGURED = ethers.isAddress(CONTRACT);
 let busy = false, timer = null;
 
 const $ = (id) => document.getElementById(id);
@@ -311,6 +353,9 @@ const link = (path, text) => `<a href="${EXPLORER}/${path}" target="_blank" rel=
 $("cAddr").innerHTML = link(`address/${CONTRACT}`, short(CONTRACT));
 $("cCode").href = `${EXPLORER}/address/${CONTRACT}#code`;
 $("footLink").href = `${EXPLORER}/address/${CONTRACT}`;
+$("cfgBanner").classList.toggle("show", !CONFIGURED);
+const nextDayStart = () => (Math.floor(Date.now() / 1000 / 86400) + 1) * 86400;
+const gateOn = () => state.gateSigner && state.gateSigner !== ethers.ZeroAddress;
 
 // ── Toast ──────────────────────────────────────────────────────
 function toast(msg, type = "", ms = 6000) {
@@ -346,6 +391,16 @@ function explain(e) {
     case "NotOwner": return "Hanya owner yang boleh melakukan ini.";
     case "TransferFailed": return "Transfer ETH gagal.";
     case "ReentrancyGuardReentrantCall": return "Panggilan reentrant ditolak.";
+    case "FaucetNotPaused": return "Faucet sedang tidak di-pause.";
+    case "DailyCapReached": {
+      const t = new Date(Number(args[0]) * 1000);
+      return `Kuota claim hari ini sudah habis. Dibuka lagi ${t.toLocaleString("id-ID")}.`;
+    }
+    case "ContractCallerNotAllowed": return "Claim hanya bisa dari wallet biasa, bukan dari kontrak.";
+    case "SignatureRequired": return "Claim sekarang memerlukan verifikasi anti-bot.";
+    case "SignatureNotEnabled": return "Mode verifikasi belum diaktifkan oleh owner.";
+    case "SignatureExpired": return "Izin claim sudah kedaluwarsa. Coba lagi.";
+    case "InvalidSignature": return "Izin claim tidak valid.";
   }
   if (e?.code === "INSUFFICIENT_FUNDS") return "Saldo wallet tidak cukup untuk gas.";
   return e?.shortMessage || e?.message || "Terjadi kesalahan.";
@@ -378,13 +433,15 @@ async function sendTx(label, fn) {
 function reader() { return new ethers.Contract(CONTRACT, ABI, onSepolia && browserProvider ? browserProvider : readProvider); }
 
 async function refresh() {
+  if (!CONFIGURED) return render();
   try {
     const c = reader();
     const prov = c.runner;
-    const [owner, claimAmount, max, cooldown, paused, balance] = await Promise.all([
+    const [owner, claimAmount, max, cooldown, paused, balance, dailyCap, remaining, gateSigner] = await Promise.all([
       c.owner(), c.claimAmount(), c.MAX_CLAIM_AMOUNT(), c.COOLDOWN(), c.paused(), prov.getBalance(CONTRACT),
+      c.dailyCap(), c.claimsRemainingToday(), c.signer(),
     ]);
-    Object.assign(state, { owner, claimAmount, max, cooldown, paused, balance });
+    Object.assign(state, { owner, claimAmount, max, cooldown, paused, balance, dailyCap, remaining, gateSigner });
 
     if (account) {
       const [has, last, wbal] = await Promise.all([c.hasClaimed(account), c.lastClaimAt(account), prov.getBalance(account)]);
@@ -402,7 +459,10 @@ async function refresh() {
 function render() {
   $("sBalance").innerHTML = `${fmt(state.balance)} <small>ETH</small>`;
   $("sClaim").innerHTML = `${fmt(state.claimAmount)} <small>ETH</small>`;
-  $("sCooldown").innerHTML = state.cooldown ? `${Number(state.cooldown) / 3600} <small>jam</small>` : "–";
+  $("sRemaining").innerHTML = state.dailyCap ? `${state.remaining} <small>/ ${state.dailyCap}</small>` : "–";
+  $("cCooldown").textContent = state.cooldown ? `${Number(state.cooldown) / 3600} jam` : "–";
+  $("cCap").textContent = state.dailyCap ? `${state.dailyCap} claim / hari` : "–";
+  $("cMode").textContent = state.owner ? (gateOn() ? "Perlu verifikasi" : "Terbuka") : "–";
   $("sStatus").textContent = state.paused ? "Paused" : "Aktif";
   $("sStatusBox").className = "stat " + (state.paused ? "paused" : "live");
   $("cOwner").innerHTML = state.owner ? link(`address/${state.owner}`, short(state.owner)) : "–";
@@ -435,7 +495,11 @@ function render() {
     $("pauseBtn").textContent = state.paused ? "Unpause (aktifkan claim)" : "Pause faucet";
     $("pauseBtn").className = state.paused ? "btn-primary" : "btn-ghost";
     if (!$("wdTo").value) $("wdTo").value = account;
-    for (const id of ["pauseBtn", "setAmtBtn", "wdBtn"]) $(id).disabled = busy || !onSepolia;
+    for (const id of ["pauseBtn", "setAmtBtn", "wdBtn", "setCapBtn", "setSignerBtn"]) $(id).disabled = busy || !onSepolia;
+    $("newCapHint").textContent = `1 – 1000 · sekarang ${state.dailyCap} claim per hari`;
+    $("signerHint").textContent = gateOn()
+      ? `Aktif: ${short(state.gateSigner)}. Kosongkan lalu Simpan untuk membuka claim lagi.`
+      : "Kosong = claim terbuka. Diisi = claim wajib tanda tangan backend.";
   }
 }
 
@@ -457,6 +521,11 @@ function tick() {
     note = `Bisa claim lagi ${new Date(Number(state.availableAt) * 1000).toLocaleString("id-ID")}`;
   }
   else if (state.balance < state.claimAmount) { can = false; note = "Saldo faucet habis."; cd = "KOSONG"; }
+  else if (state.remaining === 0n) {
+    can = false; cd = "KUOTA HABIS";
+    note = `Kuota hari ini habis. Dibuka lagi ${new Date(nextDayStart() * 1000).toLocaleString("id-ID")}.`;
+  }
+  else if (gateOn() && !BACKEND_URL) { can = false; cd = "SEGERA"; note = "Claim memerlukan verifikasi anti-bot (segera hadir)."; }
   else note = `Kamu bisa claim ${fmt(state.claimAmount)} ETH sekarang.`;
 
   if (!onSepolia) note = "Pindah ke Sepolia untuk claim.";
@@ -473,6 +542,7 @@ function tick() {
 // ── Aktivitas ──────────────────────────────────────────────────
 async function loadEvents() {
   const box = $("events");
+  if (!CONFIGURED) { box.innerHTML = `<div class="empty">Alamat kontrak belum diisi.</div>`; return; }
   try {
     const prov = onSepolia && browserProvider ? browserProvider : readProvider;
     const latest = await prov.getBlockNumber();
@@ -498,6 +568,8 @@ async function loadEvents() {
         case "Paused": type = "Pause"; who = p.args.account; break;
         case "Unpaused": type = "Unpause"; who = p.args.account; break;
         case "ClaimAmountChanged": type = "Ubah jumlah"; what = `${fmt(p.args.oldAmount)} → ${fmt(p.args.newAmount)} ETH`; break;
+        case "DailyCapChanged": type = "Ubah kuota"; what = `${p.args.oldCap} → ${p.args.newCap} /hari`; break;
+        case "SignerChanged": type = p.args.newSigner === ethers.ZeroAddress ? "Verifikasi off" : "Verifikasi on"; who = p.args.newSigner; break;
       }
       return `<div class="ev">
         <span class="type ${cls}">${type}</span>
@@ -556,7 +628,23 @@ $("connectBtn").onclick = connect;
 $("switchBtn").onclick = switchNet;
 $("refreshBtn").onclick = () => { refresh(); loadEvents(); };
 
-$("claimBtn").onclick = () => sendTx("Claim", () => writer().claim()).then(loadEvents);
+async function requestPermit() {
+  const res = await fetch(`${BACKEND_URL.replace(/\/$/, "")}/permit`, {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ address: account }),
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(body.error || `Verifikasi gagal (${res.status}).`);
+  return body; // { deadline, signature }
+}
+
+$("claimBtn").onclick = () => {
+  if (!gateOn()) return sendTx("Claim", () => writer().claim()).then(loadEvents);
+  sendTx("Claim", async () => {
+    const { deadline, signature } = await requestPermit();
+    return writer().claimWithSignature(deadline, signature);
+  }).then(loadEvents);
+};
 
 $("fundBtn").onclick = () => {
   let v;
@@ -576,6 +664,22 @@ $("setAmtBtn").onclick = () => {
   if (v > state.max) return toast(`Melebihi maksimum ${fmt(state.max)} ETH.`, "error");
   sendTx(`Ubah claim ke ${fmt(v)} ETH`, () => writer().setClaimAmount(v))
     .then(() => { $("newAmt").value = ""; loadEvents(); });
+};
+
+$("setCapBtn").onclick = () => {
+  const raw = ($("newCap").value || "").trim();
+  if (!/^\d+$/.test(raw)) return toast("Kuota harus angka bulat.", "error");
+  const v = BigInt(raw);
+  if (v < 1n || v > 1000n) return toast("Kuota harus 1 – 1000.", "error");
+  sendTx(`Ubah kuota ke ${v}/hari`, () => writer().setDailyCap(v)).then(() => { $("newCap").value = ""; loadEvents(); });
+};
+
+$("setSignerBtn").onclick = () => {
+  const raw = ($("newSigner").value || "").trim();
+  if (raw && !ethers.isAddress(raw)) return toast("Alamat signer tidak valid.", "error");
+  const addr = raw ? ethers.getAddress(raw) : ethers.ZeroAddress;
+  sendTx(raw ? "Aktifkan verifikasi" : "Matikan verifikasi", () => writer().setSigner(addr))
+    .then(() => { $("newSigner").value = ""; loadEvents(); });
 };
 
 let wdArmed = null;
