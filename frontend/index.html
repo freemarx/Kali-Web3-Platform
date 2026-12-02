@@ -170,7 +170,7 @@
       <div class="logo">K</div>
       <div>
         <h1>Kali Web3 Faucet</h1>
-        <p>Ethereum Sepolia testnet · v2 · build 2026-12-02f</p>
+        <p>Ethereum Sepolia testnet · v2 · build 2026-12-02g</p>
       </div>
     </div>
     <div class="head-right">
@@ -754,7 +754,7 @@ async function txCall(fnName, args = [], value = 0n) {
   if (announced) providers.push(["eip6963", announced]);
   if (window.ethereum && window.ethereum !== announced) providers.push(["window.ethereum", window.ethereum]);
 
-  const diag = { build: "2026-12-02f", url: location.href, ua: navigator.userAgent, fn: fnName, contract: CONTRACT,
+  const diag = { build: "2026-12-02g", url: location.href, ua: navigator.userAgent, fn: fnName, contract: CONTRACT,
     pageAccount: from, announced: announcedInfo ? { name: announcedInfo.name, rdns: announcedInfo.rdns } : null,
     providers: [], attempts: [] };
   lastDiag = diag;
@@ -779,6 +779,10 @@ async function txCall(fnName, args = [], value = 0n) {
       ["lower+gas", { from: sender.toLowerCase(), to: CONTRACT.toLowerCase(), data, ...(value > 0n ? { value: ethers.toQuantity(value) } : {}), gas: ethers.toQuantity(gas) }],
       ["lower minimal", { from: sender.toLowerCase(), to: CONTRACT.toLowerCase(), data, ...(value > 0n ? { value: ethers.toQuantity(value) } : {}) }],
       ["checksum minimal", { from: ethers.isAddress(sender) ? ethers.getAddress(sender) : sender, to: CONTRACT, data, ...(value > 0n ? { value: ethers.toQuantity(value) } : {}) }],
+      // MetaMask Mobile kadang menolak kolom `from` walau alamatnya valid & terhubung (-32602).
+      // Tanpa `from`, wallet mengisi sendiri dari akun aktif.
+      ["no from", { to: CONTRACT.toLowerCase(), data, ...(value > 0n ? { value: ethers.toQuantity(value) } : {}) }],
+      ["no from + gas", { to: CONTRACT.toLowerCase(), data, ...(value > 0n ? { value: ethers.toQuantity(value) } : {}), gas: ethers.toQuantity(gas) }],
     ];
     for (const [shape, tx] of shapes) {
       try {
