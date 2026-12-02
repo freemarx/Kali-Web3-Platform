@@ -170,7 +170,7 @@
       <div class="logo">K</div>
       <div>
         <h1>Kali Web3 Faucet</h1>
-        <p>Ethereum Sepolia testnet · v2 · build 2026-12-02i</p>
+        <p>Ethereum Sepolia testnet · v2 · build 2026-12-02j</p>
       </div>
     </div>
     <div class="head-right">
@@ -650,6 +650,23 @@ async function loadEvents() {
 let announced = null, announcedInfo = null;
 
 const eth = () => announced || window.ethereum || null;
+
+// Minta izin akun KHUSUS untuk jaringan Sepolia. MetaMask (termasuk Mobile) mengubah permintaan ini
+// menjadi izin CAIP-25 yang mencakup Sepolia, jadi transaksi tidak ditolak karena izin per jaringan.
+const SEPOLIA_PERMISSION = [{
+  eth_accounts: {},
+  "endowment:permitted-chains": { caveats: [{ type: "restrictNetworkSwitching", value: [CHAIN_HEX] }] },
+}];
+async function requestSepoliaAccounts(prov) {
+  try {
+    await prov.request({ method: "wallet_requestPermissions", params: SEPOLIA_PERMISSION });
+    const a = await prov.request({ method: "eth_accounts" });
+    if (Array.isArray(a) && a.length) return { accounts: a, via: "wallet_requestPermissions(sepolia)" };
+  } catch (e) {
+    if (e?.code === 4001) throw e;                       // pengguna menolak
+  }
+  return { accounts: await prov.request({ method: "eth_requestAccounts" }), via: "eth_requestAccounts" };
+}
 const IS_MOBILE = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
 const MM_DEEPLINK = `https://metamask.app.link/dapp/${location.host}${location.pathname}`;
 $("mmOpenBanner").href = MM_DEEPLINK;
@@ -714,7 +731,7 @@ async function connect() {
   if (!p) return showWalletHelp();
   try {
     attachListeners();
-    await p.request({ method: "eth_requestAccounts" });
+    await requestSepoliaAccounts(p);
     await syncWallet();
     if (!onSepolia) await switchNet();
   } catch (e) { toast(explain(e), "error"); }
@@ -754,7 +771,7 @@ async function txCall(fnName, args = [], value = 0n) {
   if (announced) providers.push(["eip6963", announced]);
   if (window.ethereum && window.ethereum !== announced) providers.push(["window.ethereum", window.ethereum]);
 
-  const diag = { build: "2026-12-02i", url: location.href, ua: navigator.userAgent, fn: fnName, contract: CONTRACT,
+  const diag = { build: "2026-12-02j", url: location.href, ua: navigator.userAgent, fn: fnName, contract: CONTRACT,
     pageAccount: from, announced: announcedInfo ? { name: announcedInfo.name, rdns: announcedInfo.rdns } : null,
     providers: [], attempts: [] };
   lastDiag = diag;
@@ -771,9 +788,9 @@ async function txCall(fnName, args = [], value = 0n) {
     toast("MetaMask perlu menghubungkan ulang situs ini untuk jaringan Sepolia. Setujui permintaan koneksi yang muncul.", "pending", 15000);
     try { await prov.request({ method: "wallet_revokePermissions", params: [{ eth_accounts: {} }] }); diag.repair = ["revoked"]; }
     catch (e) { diag.repair = [{ revokeError: errInfo(e) }]; }
-    const accs = await prov.request({ method: "eth_requestAccounts" });
-    diag.repair.push({ reconnected: accs });
-    return accs;
+    const r = await requestSepoliaAccounts(prov);
+    diag.repair.push({ reconnected: r.accounts, via: r.via });
+    return r.accounts;
   };
 
   // PENGAMAN: jangan pernah mengirim kalau wallet tidak sedang di Sepolia.
