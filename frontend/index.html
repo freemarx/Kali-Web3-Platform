@@ -407,7 +407,7 @@ function findRevertData(e) {
   return cands.find((d) => typeof d === "string" && d.startsWith("0x") && d.length >= 10);
 }
 function explain(e) {
-  if (e?.code === "ACTION_REJECTED" || e?.info?.error?.code === 4001) return "Transaksi dibatalkan di MetaMask.";
+  if (e?.code === "ACTION_REJECTED" || e?.code === 4001 || e?.info?.error?.code === 4001) return "Transaksi dibatalkan di MetaMask.";
   let name = e?.revert?.name, args = e?.revert?.args;
   if (!name) {
     const data = findRevertData(e);
@@ -436,8 +436,13 @@ function explain(e) {
     case "SignatureExpired": return "Izin claim sudah kedaluwarsa. Coba lagi.";
     case "InvalidSignature": return "Izin claim tidak valid.";
   }
-  if (e?.code === "INSUFFICIENT_FUNDS") return "Saldo wallet tidak cukup untuk gas.";
-  return e?.shortMessage || e?.message || "Terjadi kesalahan.";
+  const raw = `${e?.shortMessage || ""} ${e?.message || ""}`.toLowerCase();
+  if (e?.code === "INSUFFICIENT_FUNDS" || raw.includes("insufficient funds") ||
+      (state.wbal === 0n && (raw.includes("coalesce") || e?.code === "UNKNOWN_ERROR"))) {
+    return "Saldo wallet 0 ETH, jadi tidak bisa membayar biaya gas. Isi sedikit SepoliaETH (misalnya 0.001) ke wallet ini, lalu coba lagi.";
+  }
+  const detail = (e?.shortMessage || e?.message || "Terjadi kesalahan.").slice(0, 160);
+  return e?.code !== undefined ? `${detail} (kode: ${e.code})` : detail;
 }
 
 // ── Kirim transaksi (dengan status) ────────────────────────────
@@ -451,6 +456,7 @@ async function sendTx(label, fn) {
     const tx = await fn();
     pending.innerHTML = `${label}: menunggu konfirmasi blok…<br>${link(`tx/${tx.hash}`, short(tx.hash))}`;
     const rc = await tx.wait();
+    if (!rc) { pending.remove(); toast(`${label}: masih diproses jaringan. Cek nanti di ${link(`tx/${tx.hash}`, "Etherscan")}.`, "pending", 12000); return; }
     pending.remove();
     if (rc.status === 1) toast(`✓ ${label} berhasil<br>${link(`tx/${tx.hash}`, short(tx.hash))}`, "success", 9000);
     else toast(`${label} gagal on-chain.`, "error");
@@ -560,6 +566,7 @@ function tick() {
     note = `Kuota hari ini habis. Dibuka lagi ${new Date(nextDayStart() * 1000).toLocaleString("id-ID")}.`;
   }
   else if (gateOn() && !BACKEND_URL) { can = false; cd = "SEGERA"; note = "Claim memerlukan verifikasi anti-bot (segera hadir)."; }
+  else if (state.wbal === 0n) note = "Wallet kamu 0 ETH. Claim butuh sedikit SepoliaETH untuk biaya gas.";
   else note = `Kamu bisa claim ${fmt(state.claimAmount)} ETH sekarang.`;
 
   if (!onSepolia) note = "Pindah ke Sepolia untuk claim.";
@@ -699,7 +706,26 @@ async function switchNet() {
   }
 }
 
-function writer() { return new ethers.Contract(CONTRACT, ABI, signer); }
+// Kirim transaksi langsung lewat wallet (EIP-1193). Gas diperkirakan lewat RPC publik,
+// karena beberapa wallet HP mengembalikan error estimasi yang tidak bisa dibaca ethers.
+async function txCall(fnName, args = [], value = 0n) {
+  const from = account;
+  const data = fnName ? iface.encodeFunctionData(fnName, args) : "0x";
+  let gas;
+  try {
+    gas = await readProvider.estimateGas({ from, to: CONTRACT, data, value });
+  } catch (e) {
+    if (e?.code === "CALL_EXCEPTION" || findRevertData(e)) throw e; // transaksi memang akan gagal: tampilkan alasannya
+    gas = 400000n; // RPC publik bermasalah: pakai batas aman
+  }
+  gas = (gas * 13n) / 10n;
+  const hash = await eth().request({
+    method: "eth_sendTransaction",
+    params: [{ from, to: CONTRACT, data, value: ethers.toQuantity(value), gas: ethers.toQuantity(gas) }],
+  });
+  return { hash, wait: () => readProvider.waitForTransaction(hash, 1, 180000) };
+}
+const call = (fnName, ...args) => () => txCall(fnName, args);
 
 // ── Event tombol ───────────────────────────────────────────────
 $("connectBtn").onclick = connect;
@@ -717,10 +743,10 @@ async function requestPermit() {
 }
 
 $("claimBtn").onclick = () => {
-  if (!gateOn()) return sendTx("Claim", () => writer().claim()).then(loadEvents);
+  if (!gateOn()) return sendTx("Claim", call("claim")).then(loadEvents);
   sendTx("Claim", async () => {
     const { deadline, signature } = await requestPermit();
-    return writer().claimWithSignature(deadline, signature);
+    return txCall("claimWithSignature", [deadline, signature]);
   }).then(loadEvents);
 };
 
@@ -728,19 +754,19 @@ $("fundBtn").onclick = () => {
   let v;
   try { v = ethers.parseEther(($("fundAmt").value || "").trim()); } catch { return toast("Jumlah ETH tidak valid.", "error"); }
   if (v <= 0n) return toast("Jumlah harus lebih dari 0.", "error");
-  sendTx(`Funding ${fmt(v)} ETH`, () => signer.sendTransaction({ to: CONTRACT, value: v }))
+  sendTx(`Funding ${fmt(v)} ETH`, () => txCall(null, [], v))
     .then(() => { $("fundAmt").value = ""; loadEvents(); });
 };
 
 $("pauseBtn").onclick = () => sendTx(state.paused ? "Unpause" : "Pause",
-  () => state.paused ? writer().unpause() : writer().pause()).then(loadEvents);
+  call(state.paused ? "unpause" : "pause")).then(loadEvents);
 
 $("setAmtBtn").onclick = () => {
   let v;
   try { v = ethers.parseEther(($("newAmt").value || "").trim()); } catch { return toast("Jumlah ETH tidak valid.", "error"); }
   if (v <= 0n) return toast("Jumlah harus lebih dari 0.", "error");
   if (v > state.max) return toast(`Melebihi maksimum ${fmt(state.max)} ETH.`, "error");
-  sendTx(`Ubah claim ke ${fmt(v)} ETH`, () => writer().setClaimAmount(v))
+  sendTx(`Ubah claim ke ${fmt(v)} ETH`, call("setClaimAmount", v))
     .then(() => { $("newAmt").value = ""; loadEvents(); });
 };
 
@@ -749,14 +775,14 @@ $("setCapBtn").onclick = () => {
   if (!/^\d+$/.test(raw)) return toast("Kuota harus angka bulat.", "error");
   const v = BigInt(raw);
   if (v < 1n || v > 1000n) return toast("Kuota harus 1 – 1000.", "error");
-  sendTx(`Ubah kuota ke ${v}/hari`, () => writer().setDailyCap(v)).then(() => { $("newCap").value = ""; loadEvents(); });
+  sendTx(`Ubah kuota ke ${v}/hari`, call("setDailyCap", v)).then(() => { $("newCap").value = ""; loadEvents(); });
 };
 
 $("setSignerBtn").onclick = () => {
   const raw = ($("newSigner").value || "").trim();
   if (raw && !ethers.isAddress(raw)) return toast("Alamat signer tidak valid.", "error");
   const addr = raw ? ethers.getAddress(raw) : ethers.ZeroAddress;
-  sendTx(raw ? "Aktifkan verifikasi" : "Matikan verifikasi", () => writer().setSigner(addr))
+  sendTx(raw ? "Aktifkan verifikasi" : "Matikan verifikasi", call("setSigner", addr))
     .then(() => { $("newSigner").value = ""; loadEvents(); });
 };
 
@@ -773,7 +799,7 @@ $("wdBtn").onclick = () => {
   }
   clearTimeout(wdArmed); wdArmed = null;
   btn.classList.remove("confirming"); btn.textContent = "Withdraw semua";
-  sendTx("Withdraw", () => writer().withdraw(ethers.getAddress(to))).then(loadEvents);
+  sendTx("Withdraw", call("withdraw", ethers.getAddress(to))).then(loadEvents);
 };
 
 attachListeners();
