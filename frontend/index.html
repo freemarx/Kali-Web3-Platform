@@ -136,6 +136,17 @@
   .toast.success { border-left-color: var(--accent); }
   .toast.error { border-left-color: var(--err); }
   .toast a { color: var(--accent); font-family: var(--mono); font-size: 12px; }
+  #walletModal { position: fixed; inset: 0; z-index: 60; display: none; align-items: center; justify-content: center;
+    background: rgba(0,0,0,.65); padding: 20px; }
+  #walletModal.show { display: flex; }
+  .modal-box { width: 100%; max-width: 420px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 22px; }
+  .modal-box h3 { margin: 0 0 8px; font-size: 17px; }
+  .modal-box p { margin: 0 0 14px; color: var(--muted); font-size: 14px; }
+  .modal-box ol { margin: 0 0 16px; padding-left: 20px; color: var(--muted); font-size: 14px; }
+  .modal-box ol li { margin-bottom: 6px; }
+  .modal-actions { display: flex; flex-direction: column; gap: 8px; }
+  .modal-actions a, .modal-actions button { text-align: center; text-decoration: none; display: block; }
+  .modal-actions a.btn-primary { padding: 12px 18px; border-radius: 10px; font-weight: 600; }
   @keyframes slide { from { transform: translateY(8px); opacity: 0; } to { transform: none; opacity: 1; } }
 
   footer { margin-top: 28px; color: var(--muted); font-size: 12px; text-align: center; }
@@ -167,6 +178,11 @@
 
   <div id="cfgBanner" class="banner">
     <span>Alamat kontrak v2 belum diisi di file ini. Jalankan langkah update alamat setelah deploy.</span>
+  </div>
+
+  <div id="mobileBanner" class="banner">
+    <span>Di HP, claim harus lewat browser di dalam aplikasi MetaMask.</span>
+    <a id="mmOpenBanner" class="btn-ghost" style="padding:8px 14px; border-radius:10px; text-decoration:none">Buka di MetaMask</a>
   </div>
 
   <div id="netBanner" class="banner">
@@ -275,6 +291,17 @@
 
 <div id="toasts"></div>
 
+<div id="walletModal" role="dialog" aria-modal="true" aria-labelledby="wmTitle">
+  <div class="modal-box">
+    <h3 id="wmTitle">Wallet tidak terdeteksi</h3>
+    <div id="wmBody"></div>
+    <div class="modal-actions">
+      <a id="wmAction" class="btn-primary" target="_blank" rel="noopener"></a>
+      <button id="wmClose" class="btn-ghost">Tutup</button>
+    </div>
+  </div>
+</div>
+
 <script type="module">
 import { ethers } from "https://cdn.jsdelivr.net/npm/ethers@6.13.4/dist/ethers.min.js";
 
@@ -359,10 +386,17 @@ const gateOn = () => state.gateSigner && state.gateSigner !== ethers.ZeroAddress
 
 // ── Toast ──────────────────────────────────────────────────────
 function toast(msg, type = "", ms = 6000) {
+  const box = $("toasts");
+  // jangan tumpuk pesan yang sama: perbarui yang sudah ada
+  for (const old of box.children) {
+    if (old.dataset.msg === msg) { old.remove(); break; }
+  }
+  while (box.children.length >= 3) box.firstElementChild.remove();
   const el = document.createElement("div");
   el.className = "toast " + type;
+  el.dataset.msg = msg;
   el.innerHTML = msg;
-  $("toasts").appendChild(el);
+  box.appendChild(el);
   if (ms) setTimeout(() => el.remove(), ms);
   return el;
 }
@@ -584,9 +618,54 @@ async function loadEvents() {
 }
 
 // ── Wallet ─────────────────────────────────────────────────────
+// Cari wallet: EIP-6963 (MetaMask & wallet modern) lalu window.ethereum (browser in-app wallet di HP)
+let announced = null;
+
+const eth = () => announced || window.ethereum || null;
+const IS_MOBILE = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+const MM_DEEPLINK = `https://metamask.app.link/dapp/${location.host}${location.pathname}`;
+$("mmOpenBanner").href = MM_DEEPLINK;
+
+let listening = null;
+function attachListeners() {
+  const p = eth();
+  if (!p || listening === p) return;
+  listening = p;
+  p.on?.("accountsChanged", () => syncWallet().catch(() => {}));
+  p.on?.("chainChanged", () => syncWallet().catch(() => {}));
+}
+
+function showWalletHelp() {
+  const body = $("wmBody"), action = $("wmAction");
+  if (IS_MOBILE) {
+    body.innerHTML = `<p>Browser HP biasa (Chrome, Samsung Internet, dll.) tidak bisa memakai ekstensi MetaMask.
+      Buka halaman ini dari <b>browser di dalam aplikasi MetaMask</b>.</p>
+      <ol><li>Pasang aplikasi MetaMask dari Play Store / App Store (kalau belum).</li>
+      <li>Tekan tombol di bawah. Halaman ini akan terbuka di dalam MetaMask.</li>
+      <li>Tekan <b>Connect MetaMask</b> lagi di sana.</li></ol>`;
+    action.textContent = "Buka di aplikasi MetaMask";
+    action.href = MM_DEEPLINK;
+  } else if (location.protocol === "file:") {
+    body.innerHTML = `<p>Halaman dibuka sebagai file lokal (<code>file://</code>). Ekstensi wallet tidak aktif di mode ini.
+      Jalankan server lokal, lalu buka <code>http://localhost</code>.</p>`;
+    action.textContent = "Cara pasang MetaMask";
+    action.href = "https://metamask.io/download/";
+  } else {
+    body.innerHTML = `<p>Ekstensi MetaMask belum terpasang atau belum aktif di browser ini.
+      Pasang ekstensinya, lalu muat ulang halaman.</p>`;
+    action.textContent = "Pasang MetaMask";
+    action.href = "https://metamask.io/download/";
+  }
+  $("walletModal").classList.add("show");
+}
+$("wmClose").onclick = () => $("walletModal").classList.remove("show");
+$("walletModal").onclick = (ev) => { if (ev.target.id === "walletModal") $("walletModal").classList.remove("show"); };
+
 async function syncWallet() {
-  if (!window.ethereum) return;
-  browserProvider = new ethers.BrowserProvider(window.ethereum);
+  const p = eth();
+  $("mobileBanner").classList.toggle("show", IS_MOBILE && !p);
+  if (!p) return;
+  browserProvider = new ethers.BrowserProvider(p);
   const accs = await browserProvider.send("eth_accounts", []);
   account = accs[0] ? ethers.getAddress(accs[0]) : null;
   const net = await browserProvider.getNetwork();
@@ -596,12 +675,11 @@ async function syncWallet() {
 }
 
 async function connect() {
-  if (!window.ethereum) {
-    toast("MetaMask tidak terdeteksi. Pasang ekstensi MetaMask, lalu buka halaman ini lewat http://localhost (bukan file://).", "error", 12000);
-    return;
-  }
+  const p = eth();
+  if (!p) return showWalletHelp();
   try {
-    await window.ethereum.request({ method: "eth_requestAccounts" });
+    attachListeners();
+    await p.request({ method: "eth_requestAccounts" });
     await syncWallet();
     if (!onSepolia) await switchNet();
   } catch (e) { toast(explain(e), "error"); }
@@ -609,10 +687,10 @@ async function connect() {
 
 async function switchNet() {
   try {
-    await window.ethereum.request({ method: "wallet_switchEthereumChain", params: [{ chainId: CHAIN_HEX }] });
+    await eth().request({ method: "wallet_switchEthereumChain", params: [{ chainId: CHAIN_HEX }] });
   } catch (e) {
     if (e?.code === 4902) {
-      await window.ethereum.request({ method: "wallet_addEthereumChain", params: [{
+      await eth().request({ method: "wallet_addEthereumChain", params: [{
         chainId: CHAIN_HEX, chainName: "Sepolia",
         nativeCurrency: { name: "Sepolia ETH", symbol: "ETH", decimals: 18 },
         rpcUrls: [PUBLIC_RPC], blockExplorerUrls: [EXPLORER],
@@ -698,12 +776,17 @@ $("wdBtn").onclick = () => {
   sendTx("Withdraw", () => writer().withdraw(ethers.getAddress(to))).then(loadEvents);
 };
 
-if (window.ethereum) {
-  window.ethereum.on?.("accountsChanged", syncWallet);
-  window.ethereum.on?.("chainChanged", syncWallet);
-}
+attachListeners();
 
 // ── Mulai ──────────────────────────────────────────────────────
+// deteksi wallet didaftarkan setelah semua fungsi & variabel siap
+window.addEventListener("eip6963:announceProvider", (ev) => {
+  const { info, provider } = ev.detail || {};
+  if (!provider) return;
+  if (!announced || info?.rdns === "io.metamask") { announced = provider; attachListeners(); syncWallet().catch(() => {}); }
+});
+window.dispatchEvent(new Event("eip6963:requestProvider"));
+window.addEventListener("ethereum#initialized", () => { attachListeners(); syncWallet().catch(() => {}); }, { once: true });
 timer = setInterval(tick, 1000);
 setInterval(refresh, 30000);
 await syncWallet().catch(() => {});
