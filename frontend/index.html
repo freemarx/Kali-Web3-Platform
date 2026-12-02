@@ -167,7 +167,7 @@
       <div class="logo">K</div>
       <div>
         <h1>Kali Web3 Faucet</h1>
-        <p>Ethereum Sepolia testnet · v2 · build 2026-12-02c</p>
+        <p>Ethereum Sepolia testnet · v2 · build 2026-12-02d</p>
       </div>
     </div>
     <div class="head-right">
@@ -719,10 +719,20 @@ async function txCall(fnName, args = [], value = 0n) {
     gas = 400000n; // RPC publik bermasalah: pakai batas aman
   }
   gas = (gas * 13n) / 10n;
-  const hash = await eth().request({
-    method: "eth_sendTransaction",
-    params: [{ from, to: CONTRACT, data, value: ethers.toQuantity(value), gas: ethers.toQuantity(gas) }],
-  });
+  // Pakai alamat persis seperti yang dikembalikan wallet, huruf kecil (diterima semua wallet, termasuk MetaMask HP)
+  const accs = await eth().request({ method: "eth_accounts" }).catch(() => []);
+  const sender = String(accs?.[0] || from || "").toLowerCase();
+  const base = { from: sender, to: CONTRACT.toLowerCase(), data };
+  if (value > 0n) base.value = ethers.toQuantity(value);
+  const send = (tx) => eth().request({ method: "eth_sendTransaction", params: [tx] });
+
+  let hash;
+  try {
+    hash = await send({ ...base, gas: ethers.toQuantity(gas) });
+  } catch (e) {
+    if (e?.code !== -32602) throw e;
+    hash = await send(base); // validasi wallet ketat: coba lagi dengan format paling minimal
+  }
   return { hash, wait: () => readProvider.waitForTransaction(hash, 1, 180000) };
 }
 const call = (fnName, ...args) => () => txCall(fnName, args);
