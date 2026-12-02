@@ -170,7 +170,7 @@
       <div class="logo">K</div>
       <div>
         <h1>Kali Web3 Faucet</h1>
-        <p>Ethereum Sepolia testnet · v2 · build 2026-12-02g</p>
+        <p>Ethereum Sepolia testnet · v2 · build 2026-12-02h</p>
       </div>
     </div>
     <div class="head-right">
@@ -754,37 +754,47 @@ async function txCall(fnName, args = [], value = 0n) {
   if (announced) providers.push(["eip6963", announced]);
   if (window.ethereum && window.ethereum !== announced) providers.push(["window.ethereum", window.ethereum]);
 
-  const diag = { build: "2026-12-02g", url: location.href, ua: navigator.userAgent, fn: fnName, contract: CONTRACT,
+  const diag = { build: "2026-12-02h", url: location.href, ua: navigator.userAgent, fn: fnName, contract: CONTRACT,
     pageAccount: from, announced: announcedInfo ? { name: announcedInfo.name, rdns: announcedInfo.rdns } : null,
     providers: [], attempts: [] };
   lastDiag = diag;
 
   let lastErr = null;
+  const getAccounts = async (prov, pinfo, method) => {
+    try { const a = await prov.request({ method }); pinfo.accounts = a; pinfo.via = method; return a; }
+    catch (e) { if (e?.code === 4001) throw e; pinfo[method + "Error"] = errInfo(e); return []; }
+  };
+  // MetaMask Mobile menyaring akun yang diizinkan per jaringan. Kalau izin situs tidak mencakup
+  // Sepolia, daftar akun untuk transaksi kosong dan wallet membalas "must provide an Ethereum address".
+  const isScopeError = (e) => e?.code === -32602 && /must provide an Ethereum address/i.test(String(e?.message || ""));
+  const repairPermission = async (prov) => {
+    toast("MetaMask perlu menghubungkan ulang situs ini untuk jaringan Sepolia. Setujui permintaan koneksi yang muncul.", "pending", 15000);
+    try { await prov.request({ method: "wallet_revokePermissions", params: [{ eth_accounts: {} }] }); diag.repair = ["revoked"]; }
+    catch (e) { diag.repair = [{ revokeError: errInfo(e) }]; }
+    const accs = await prov.request({ method: "eth_requestAccounts" });
+    diag.repair.push({ reconnected: accs });
+    return accs;
+  };
+
   for (const [src, prov] of providers) {
     const pinfo = { source: src, isMetaMask: !!prov.isMetaMask };
     try { pinfo.chainId = await prov.request({ method: "eth_chainId" }); } catch (e) { pinfo.chainId = errInfo(e); }
-    let accs = [];
-    // Minta ulang izin akun tepat sebelum transaksi. Di MetaMask HP, izin situs bisa "basi"
-    // sehingga eth_accounts masih mengembalikan alamat tapi pengiriman transaksi ditolak (-32602).
-    try { accs = await prov.request({ method: "eth_requestAccounts" }); pinfo.accounts = accs; pinfo.via = "eth_requestAccounts"; }
-    catch (e) {
-      if (e?.code === 4001) throw e;
-      pinfo.requestAccountsError = errInfo(e);
-      try { accs = await prov.request({ method: "eth_accounts" }); pinfo.accounts = accs; pinfo.via = "eth_accounts"; } catch (e2) { pinfo.accounts = errInfo(e2); }
-    }
+    let accs = await getAccounts(prov, pinfo, "eth_requestAccounts");
+    if (!Array.isArray(accs) || !accs.length) accs = await getAccounts(prov, pinfo, "eth_accounts");
     diag.providers.push(pinfo);
 
-    const sender = String((Array.isArray(accs) && accs[0]) || from || "");
-    const shapes = [
-      ["lower+gas", { from: sender.toLowerCase(), to: CONTRACT.toLowerCase(), data, ...(value > 0n ? { value: ethers.toQuantity(value) } : {}), gas: ethers.toQuantity(gas) }],
-      ["lower minimal", { from: sender.toLowerCase(), to: CONTRACT.toLowerCase(), data, ...(value > 0n ? { value: ethers.toQuantity(value) } : {}) }],
-      ["checksum minimal", { from: ethers.isAddress(sender) ? ethers.getAddress(sender) : sender, to: CONTRACT, data, ...(value > 0n ? { value: ethers.toQuantity(value) } : {}) }],
-      // MetaMask Mobile kadang menolak kolom `from` walau alamatnya valid & terhubung (-32602).
-      // Tanpa `from`, wallet mengisi sendiri dari akun aktif.
-      ["no from", { to: CONTRACT.toLowerCase(), data, ...(value > 0n ? { value: ethers.toQuantity(value) } : {}) }],
-      ["no from + gas", { to: CONTRACT.toLowerCase(), data, ...(value > 0n ? { value: ethers.toQuantity(value) } : {}), gas: ethers.toQuantity(gas) }],
-    ];
-    for (const [shape, tx] of shapes) {
+    const build = (sender) => {
+      const v = value > 0n ? { value: ethers.toQuantity(value) } : {};
+      return [
+        ["lower+gas", { from: sender.toLowerCase(), to: CONTRACT.toLowerCase(), data, ...v, gas: ethers.toQuantity(gas) }],
+        ["checksum minimal", { from: ethers.isAddress(sender) ? ethers.getAddress(sender) : sender, to: CONTRACT, data, ...v }],
+      ];
+    };
+    let sender = String((Array.isArray(accs) && accs[0]) || from || "");
+    let shapes = build(sender), repaired = false;
+
+    for (let i = 0; i < shapes.length; i++) {
+      const [shape, tx] = shapes[i];
       try {
         const hash = await prov.request({ method: "eth_sendTransaction", params: [tx] });
         diag.attempts.push({ source: src, shape, tx: { ...tx, data: data.slice(0, 10) + "…" }, result: "ok", hash });
@@ -792,8 +802,15 @@ async function txCall(fnName, args = [], value = 0n) {
       } catch (e) {
         diag.attempts.push({ source: src, shape, tx: { ...tx, data: data.slice(0, 10) + "…" }, error: errInfo(e) });
         lastErr = e;
-        if (e?.code === 4001) throw e;          // dibatalkan pengguna: berhenti
-        if (e?.code !== -32602) break;          // error lain: coba provider berikutnya
+        if (e?.code === 4001) throw e;
+        if (isScopeError(e) && !repaired) {
+          repaired = true;
+          const fresh = await repairPermission(prov);   // bisa melempar 4001 kalau pengguna menolak
+          sender = String((Array.isArray(fresh) && fresh[0]) || sender);
+          shapes = build(sender); i = -1;               // ulangi dari format pertama
+          continue;
+        }
+        if (e?.code !== -32602) break;
       }
     }
   }
