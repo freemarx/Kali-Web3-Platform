@@ -139,6 +139,9 @@
   #walletModal { position: fixed; inset: 0; z-index: 60; display: none; align-items: center; justify-content: center;
     background: rgba(0,0,0,.65); padding: 20px; }
   #walletModal.show { display: flex; }
+  #debugModal { position: fixed; inset: 0; z-index: 70; display: none; align-items: center; justify-content: center; background: rgba(0,0,0,.65); padding: 20px; }
+  #debugModal.show { display: flex; }
+  .toast button.linkbtn { background: none; border: none; color: var(--accent); padding: 0; font: inherit; text-decoration: underline; cursor: pointer; }
   .modal-box { width: 100%; max-width: 420px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--radius); padding: 22px; }
   .modal-box h3 { margin: 0 0 8px; font-size: 17px; }
   .modal-box p { margin: 0 0 14px; color: var(--muted); font-size: 14px; }
@@ -167,7 +170,7 @@
       <div class="logo">K</div>
       <div>
         <h1>Kali Web3 Faucet</h1>
-        <p>Ethereum Sepolia testnet · v2 · build 2026-12-02d</p>
+        <p>Ethereum Sepolia testnet · v2 · build 2026-12-02f</p>
       </div>
     </div>
     <div class="head-right">
@@ -291,6 +294,18 @@
 
 <div id="toasts"></div>
 
+<div id="debugModal" class="modalwrap" role="dialog" aria-modal="true">
+  <div class="modal-box">
+    <h3>Detail teknis</h3>
+    <p>Salin teks ini dan kirimkan ke developer. Tidak berisi data rahasia (hanya alamat publik dan pesan error).</p>
+    <pre id="dbgText" style="max-height:50vh; overflow:auto; white-space:pre-wrap; word-break:break-all; font-size:11px; background:var(--bg); padding:10px; border-radius:8px; border:1px solid var(--line)"></pre>
+    <div class="modal-actions">
+      <button id="dbgCopy" class="btn-primary">Salin</button>
+      <button id="dbgClose" class="btn-ghost">Tutup</button>
+    </div>
+  </div>
+</div>
+
 <div id="walletModal" role="dialog" aria-modal="true" aria-labelledby="wmTitle">
   <div class="modal-box">
     <h3 id="wmTitle">Wallet tidak terdeteksi</h3>
@@ -367,7 +382,7 @@ let browserProvider = null, signer = null, account = null, onSepolia = false;
 let state = { owner: null, claimAmount: 0n, max: 0n, cooldown: 0n, paused: false, balance: 0n, availableAt: 0n,
   dailyCap: 0n, remaining: 0n, gateSigner: ethers.ZeroAddress };
 const CONFIGURED = ethers.isAddress(CONTRACT);
-let busy = false, timer = null;
+let busy = false, timer = null, lastDiag = null;
 
 const $ = (id) => document.getElementById(id);
 const fmt = (wei, d = 4) => {
@@ -399,6 +414,11 @@ function toast(msg, type = "", ms = 6000) {
   box.appendChild(el);
   if (ms) setTimeout(() => el.remove(), ms);
   return el;
+}
+
+function showDiag() {
+  $("dbgText").textContent = JSON.stringify(lastDiag, null, 2);
+  $("debugModal").classList.add("show");
 }
 
 // ── Terjemahan error ───────────────────────────────────────────
@@ -462,7 +482,8 @@ async function sendTx(label, fn) {
     else toast(`${label} gagal on-chain.`, "error");
   } catch (e) {
     pending.remove();
-    toast(`${label} gagal: ${explain(e)}`, "error", 9000);
+    const el = toast(`${label} gagal: ${explain(e)}${lastDiag ? '<br><button class="linkbtn" data-dbg="1">Lihat detail</button>' : ""}`, "error", 30000);
+    el.querySelector("[data-dbg]")?.addEventListener("click", showDiag);
   } finally {
     busy = false;
     await refresh();
@@ -626,7 +647,7 @@ async function loadEvents() {
 
 // ── Wallet ─────────────────────────────────────────────────────
 // Cari wallet: EIP-6963 (MetaMask & wallet modern) lalu window.ethereum (browser in-app wallet di HP)
-let announced = null;
+let announced = null, announcedInfo = null;
 
 const eth = () => announced || window.ethereum || null;
 const IS_MOBILE = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
@@ -665,6 +686,13 @@ function showWalletHelp() {
   }
   $("walletModal").classList.add("show");
 }
+$("dbgClose").onclick = () => $("debugModal").classList.remove("show");
+$("dbgCopy").onclick = async () => {
+  const t = $("dbgText").textContent;
+  try { await navigator.clipboard.writeText(t); $("dbgCopy").textContent = "Tersalin"; }
+  catch { const r = document.createRange(); r.selectNodeContents($("dbgText")); const sel = getSelection(); sel.removeAllRanges(); sel.addRange(r); $("dbgCopy").textContent = "Teks dipilih, salin manual"; }
+  setTimeout(() => ($("dbgCopy").textContent = "Salin"), 2500);
+};
 $("wmClose").onclick = () => $("walletModal").classList.remove("show");
 $("walletModal").onclick = (ev) => { if (ev.target.id === "walletModal") $("walletModal").classList.remove("show"); };
 
@@ -709,6 +737,7 @@ async function switchNet() {
 // Kirim transaksi langsung lewat wallet (EIP-1193). Gas diperkirakan lewat RPC publik,
 // karena beberapa wallet HP mengembalikan error estimasi yang tidak bisa dibaca ethers.
 async function txCall(fnName, args = [], value = 0n) {
+  lastDiag = null;
   const from = account;
   const data = fnName ? iface.encodeFunctionData(fnName, args) : "0x";
   let gas;
@@ -719,21 +748,53 @@ async function txCall(fnName, args = [], value = 0n) {
     gas = 400000n; // RPC publik bermasalah: pakai batas aman
   }
   gas = (gas * 13n) / 10n;
-  // Pakai alamat persis seperti yang dikembalikan wallet, huruf kecil (diterima semua wallet, termasuk MetaMask HP)
-  const accs = await eth().request({ method: "eth_accounts" }).catch(() => []);
-  const sender = String(accs?.[0] || from || "").toLowerCase();
-  const base = { from: sender, to: CONTRACT.toLowerCase(), data };
-  if (value > 0n) base.value = ethers.toQuantity(value);
-  const send = (tx) => eth().request({ method: "eth_sendTransaction", params: [tx] });
+  const errInfo = (e) => ({ code: e?.code, message: String(e?.message || e).slice(0, 300),
+    data: e?.data === undefined ? undefined : JSON.stringify(e.data).slice(0, 300) });
+  const providers = [];
+  if (announced) providers.push(["eip6963", announced]);
+  if (window.ethereum && window.ethereum !== announced) providers.push(["window.ethereum", window.ethereum]);
 
-  let hash;
-  try {
-    hash = await send({ ...base, gas: ethers.toQuantity(gas) });
-  } catch (e) {
-    if (e?.code !== -32602) throw e;
-    hash = await send(base); // validasi wallet ketat: coba lagi dengan format paling minimal
+  const diag = { build: "2026-12-02f", url: location.href, ua: navigator.userAgent, fn: fnName, contract: CONTRACT,
+    pageAccount: from, announced: announcedInfo ? { name: announcedInfo.name, rdns: announcedInfo.rdns } : null,
+    providers: [], attempts: [] };
+  lastDiag = diag;
+
+  let lastErr = null;
+  for (const [src, prov] of providers) {
+    const pinfo = { source: src, isMetaMask: !!prov.isMetaMask };
+    try { pinfo.chainId = await prov.request({ method: "eth_chainId" }); } catch (e) { pinfo.chainId = errInfo(e); }
+    let accs = [];
+    // Minta ulang izin akun tepat sebelum transaksi. Di MetaMask HP, izin situs bisa "basi"
+    // sehingga eth_accounts masih mengembalikan alamat tapi pengiriman transaksi ditolak (-32602).
+    try { accs = await prov.request({ method: "eth_requestAccounts" }); pinfo.accounts = accs; pinfo.via = "eth_requestAccounts"; }
+    catch (e) {
+      if (e?.code === 4001) throw e;
+      pinfo.requestAccountsError = errInfo(e);
+      try { accs = await prov.request({ method: "eth_accounts" }); pinfo.accounts = accs; pinfo.via = "eth_accounts"; } catch (e2) { pinfo.accounts = errInfo(e2); }
+    }
+    diag.providers.push(pinfo);
+
+    const sender = String((Array.isArray(accs) && accs[0]) || from || "");
+    const shapes = [
+      ["lower+gas", { from: sender.toLowerCase(), to: CONTRACT.toLowerCase(), data, ...(value > 0n ? { value: ethers.toQuantity(value) } : {}), gas: ethers.toQuantity(gas) }],
+      ["lower minimal", { from: sender.toLowerCase(), to: CONTRACT.toLowerCase(), data, ...(value > 0n ? { value: ethers.toQuantity(value) } : {}) }],
+      ["checksum minimal", { from: ethers.isAddress(sender) ? ethers.getAddress(sender) : sender, to: CONTRACT, data, ...(value > 0n ? { value: ethers.toQuantity(value) } : {}) }],
+    ];
+    for (const [shape, tx] of shapes) {
+      try {
+        const hash = await prov.request({ method: "eth_sendTransaction", params: [tx] });
+        diag.attempts.push({ source: src, shape, tx: { ...tx, data: data.slice(0, 10) + "…" }, result: "ok", hash });
+        return { hash, wait: () => readProvider.waitForTransaction(hash, 1, 180000) };
+      } catch (e) {
+        diag.attempts.push({ source: src, shape, tx: { ...tx, data: data.slice(0, 10) + "…" }, error: errInfo(e) });
+        lastErr = e;
+        if (e?.code === 4001) throw e;          // dibatalkan pengguna: berhenti
+        if (e?.code !== -32602) break;          // error lain: coba provider berikutnya
+      }
+    }
   }
-  return { hash, wait: () => readProvider.waitForTransaction(hash, 1, 180000) };
+  throw lastErr || new Error("Wallet tidak tersedia.");
+
 }
 const call = (fnName, ...args) => () => txCall(fnName, args);
 
@@ -819,7 +880,7 @@ attachListeners();
 window.addEventListener("eip6963:announceProvider", (ev) => {
   const { info, provider } = ev.detail || {};
   if (!provider) return;
-  if (!announced || info?.rdns === "io.metamask") { announced = provider; attachListeners(); syncWallet().catch(() => {}); }
+  if (!announced || info?.rdns === "io.metamask") { announced = provider; announcedInfo = info || null; attachListeners(); syncWallet().catch(() => {}); }
 });
 window.dispatchEvent(new Event("eip6963:requestProvider"));
 window.addEventListener("ethereum#initialized", () => { attachListeners(); syncWallet().catch(() => {}); }, { once: true });
