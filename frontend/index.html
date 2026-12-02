@@ -170,7 +170,7 @@
       <div class="logo">K</div>
       <div>
         <h1>Kali Web3 Faucet</h1>
-        <p>Ethereum Sepolia testnet · v2 · build 2026-12-02h</p>
+        <p>Ethereum Sepolia testnet · v2 · build 2026-12-02i</p>
       </div>
     </div>
     <div class="head-right">
@@ -754,7 +754,7 @@ async function txCall(fnName, args = [], value = 0n) {
   if (announced) providers.push(["eip6963", announced]);
   if (window.ethereum && window.ethereum !== announced) providers.push(["window.ethereum", window.ethereum]);
 
-  const diag = { build: "2026-12-02h", url: location.href, ua: navigator.userAgent, fn: fnName, contract: CONTRACT,
+  const diag = { build: "2026-12-02i", url: location.href, ua: navigator.userAgent, fn: fnName, contract: CONTRACT,
     pageAccount: from, announced: announcedInfo ? { name: announcedInfo.name, rdns: announcedInfo.rdns } : null,
     providers: [], attempts: [] };
   lastDiag = diag;
@@ -776,6 +776,25 @@ async function txCall(fnName, args = [], value = 0n) {
     return accs;
   };
 
+  // PENGAMAN: jangan pernah mengirim kalau wallet tidak sedang di Sepolia.
+  const ensureSepolia = async (prov, stage) => {
+    let c = String(await prov.request({ method: "eth_chainId" })).toLowerCase();
+    (diag.chainChecks ||= []).push({ stage, chainId: c });
+    if (c !== CHAIN_HEX) {
+      toast("Wallet sedang di jaringan lain. Setujui perpindahan ke Sepolia di MetaMask.", "pending", 12000);
+      try { await prov.request({ method: "wallet_switchEthereumChain", params: [{ chainId: CHAIN_HEX }] }); }
+      catch (e) {
+        if (e?.code === 4902) {
+          await prov.request({ method: "wallet_addEthereumChain", params: [{ chainId: CHAIN_HEX, chainName: "Sepolia",
+            nativeCurrency: { name: "Sepolia ETH", symbol: "ETH", decimals: 18 }, rpcUrls: [PUBLIC_RPC], blockExplorerUrls: [EXPLORER] }] });
+        } else throw e;
+      }
+      c = String(await prov.request({ method: "eth_chainId" })).toLowerCase();
+      diag.chainChecks.push({ stage: stage + " after switch", chainId: c });
+    }
+    if (c !== CHAIN_HEX) throw new Error("Wallet tidak berada di jaringan Sepolia. Transaksi dibatalkan demi keamanan.");
+  };
+
   for (const [src, prov] of providers) {
     const pinfo = { source: src, isMetaMask: !!prov.isMetaMask };
     try { pinfo.chainId = await prov.request({ method: "eth_chainId" }); } catch (e) { pinfo.chainId = errInfo(e); }
@@ -784,7 +803,7 @@ async function txCall(fnName, args = [], value = 0n) {
     diag.providers.push(pinfo);
 
     const build = (sender) => {
-      const v = value > 0n ? { value: ethers.toQuantity(value) } : {};
+      const v = { ...(value > 0n ? { value: ethers.toQuantity(value) } : {}), chainId: CHAIN_HEX };
       return [
         ["lower+gas", { from: sender.toLowerCase(), to: CONTRACT.toLowerCase(), data, ...v, gas: ethers.toQuantity(gas) }],
         ["checksum minimal", { from: ethers.isAddress(sender) ? ethers.getAddress(sender) : sender, to: CONTRACT, data, ...v }],
@@ -792,6 +811,7 @@ async function txCall(fnName, args = [], value = 0n) {
     };
     let sender = String((Array.isArray(accs) && accs[0]) || from || "");
     let shapes = build(sender), repaired = false;
+    await ensureSepolia(prov, "before send");
 
     for (let i = 0; i < shapes.length; i++) {
       const [shape, tx] = shapes[i];
@@ -806,6 +826,7 @@ async function txCall(fnName, args = [], value = 0n) {
         if (isScopeError(e) && !repaired) {
           repaired = true;
           const fresh = await repairPermission(prov);   // bisa melempar 4001 kalau pengguna menolak
+          await ensureSepolia(prov, "after reconnect");  // sambung ulang bisa mengembalikan wallet ke mainnet
           sender = String((Array.isArray(fresh) && fresh[0]) || sender);
           shapes = build(sender); i = -1;               // ulangi dari format pertama
           continue;
