@@ -178,7 +178,7 @@
       <div class="logo">K</div>
       <div>
         <h1>Kali Web3 Faucet</h1>
-        <p>Ethereum Sepolia testnet · v3 · build 2026-12-04a</p>
+        <p>Ethereum Sepolia testnet · v3 · build 2026-12-04b</p>
       </div>
     </div>
     <div class="head-right">
@@ -1023,8 +1023,12 @@ $("glBtn").onclick = async () => {
     } else toast("Claim gagal on-chain.", "error");
   } catch (e) {
     pending.remove();
-    toast(`Claim tanpa gas gagal: ${e.message}`, "error", 12000);
-    glNote(e.message);
+    const net = /Failed to fetch|NetworkError|Load failed|Network request failed/i.test(e.message || "");
+    const msg = net
+      ? "Tidak bisa terhubung ke server claim dari jaringan ini. Coba ganti jaringan (WiFi \u2194 data seluler), atau matikan VPN / adblock / Private DNS, lalu coba lagi."
+      : e.message;
+    toast(`Claim tanpa gas gagal: ${msg}`, "error", 12000);
+    glNote(msg);
   } finally {
     glBusy = false; $("glBtn").disabled = false; $("glBtn").textContent = "Claim tanpa gas";
     glReset(); refresh(); loadEvents();
