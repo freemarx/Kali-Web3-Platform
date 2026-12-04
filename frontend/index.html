@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Kali Web3 Faucet v2 · Sepolia</title>
+<title>Kali Web3 Faucet · Sepolia</title>
 <style>
   :root {
     --bg: #0a0b0d;
@@ -136,6 +136,14 @@
   .toast.success { border-left-color: var(--accent); }
   .toast.error { border-left-color: var(--err); }
   .toast a { color: var(--accent); font-family: var(--mono); font-size: 12px; }
+  #gasless { margin-bottom: 16px; display: none; }
+  #gasless.show { display: block; }
+  .gl-row { display: grid; grid-template-columns: 1fr auto; gap: 16px; align-items: center; }
+  .gl-row .field { margin: 0; }
+  #glNote { color: var(--muted); font-size: 13px; margin-top: 10px; min-height: 18px; }
+  #tsBox { min-height: 65px; }
+  #glAddr { width: 100%; box-sizing: border-box; }
+  @media (max-width: 820px) { .gl-row { grid-template-columns: 1fr; } }
   #walletModal { position: fixed; inset: 0; z-index: 60; display: none; align-items: center; justify-content: center;
     background: rgba(0,0,0,.65); padding: 20px; }
   #walletModal.show { display: flex; }
@@ -170,7 +178,7 @@
       <div class="logo">K</div>
       <div>
         <h1>Kali Web3 Faucet</h1>
-        <p>Ethereum Sepolia testnet · v2 · build 2026-12-02j</p>
+        <p>Ethereum Sepolia testnet · v3 · build 2026-12-04a</p>
       </div>
     </div>
     <div class="head-right">
@@ -198,6 +206,19 @@
     <div class="stat"><div class="label">Per claim</div><div class="value" id="sClaim">–</div></div>
     <div class="stat"><div class="label">Sisa hari ini</div><div class="value" id="sRemaining">–</div></div>
     <div class="stat" id="sStatusBox"><div class="label">Status</div><div class="value" id="sStatus">–</div></div>
+  </section>
+
+  <section id="gasless" class="card">
+    <h2>Claim tanpa gas <span class="tag">GRATIS GAS</span></h2>
+    <div class="gl-row">
+      <div class="field">
+        <label for="glAddr">Alamat wallet penerima (tidak perlu connect, tidak perlu saldo)</label>
+        <input id="glAddr" type="text" placeholder="0x…" autocomplete="off" spellcheck="false" />
+      </div>
+      <div id="tsBox"></div>
+    </div>
+    <button id="glBtn" class="btn-primary" style="width:100%; margin-top:14px; padding:14px; font-size:16px">Claim tanpa gas</button>
+    <div id="glNote">&nbsp;</div>
   </section>
 
   <section class="grid">
@@ -317,17 +338,20 @@
   </div>
 </div>
 
+<script src="https://challenges.cloudflare.com/turnstile/v0/api.js?render=explicit" async defer></script>
 <script type="module">
 import { ethers } from "https://cdn.jsdelivr.net/npm/ethers@6.13.4/dist/ethers.min.js";
 
 // ── Konfigurasi ────────────────────────────────────────────────
-const CONTRACT = "0xAC89d973fB383107dbA4d273399f5b0ECFd24ce7"; // diisi otomatis setelah deploy
+const CONTRACT = "0x22A0CcE444e8AC2887979D91CFE3913466E3a381"; // diisi setelah deploy FaucetV3
 const CHAIN_ID = 11155111n;
 const CHAIN_HEX = "0xaa36a7";
 const PUBLIC_RPC = "https://ethereum-sepolia-rpc.publicnode.com"; // hanya untuk baca data saat wallet belum terhubung
 const EXPLORER = "https://sepolia.etherscan.io";
-const DEPLOY_BLOCK = 12250993; // diisi otomatis setelah deploy; aktivitas dicari mulai dari blok ini
+const DEPLOY_BLOCK = 12264397; // diisi setelah deploy; aktivitas dicari mulai dari blok ini
 const BACKEND_URL = ""; // nanti: URL backend yang menerbitkan izin claim (mode signature)
+const RELAYER_URL = "https://kali-faucet-relayer.freemarx.workers.dev";          // URL Cloudflare Worker relayer (claim tanpa gas)
+const TURNSTILE_SITE_KEY = "0x4AAAAAAGefbH7T01BBo7rq"; // site key Cloudflare Turnstile (publik)
 const LOG_CHUNK = 2000;        // RPC publik membatasi rentang getLogs, jadi dicari per potongan
 
 const ABI = [
@@ -348,6 +372,12 @@ const ABI = [
   "error SignatureNotEnabled()",
   "error SignatureExpired(uint256 deadline)",
   "error InvalidSignature()",
+  "function claimFor(address recipient)",
+  "function isRelayer(address) view returns (bool)",
+  "event RelayerSet(address indexed relayer, bool allowed)",
+  "event RelayedClaim(address indexed relayer, address indexed recipient)",
+  "error NotRelayer()",
+  "error RecipientNotEOA()",
   "function MAX_CLAIM_AMOUNT() view returns (uint256)",
   "function claimAmount() view returns (uint256)",
   "function hasClaimed(address) view returns (bool)",
@@ -455,6 +485,8 @@ function explain(e) {
     case "SignatureNotEnabled": return "Mode verifikasi belum diaktifkan oleh owner.";
     case "SignatureExpired": return "Izin claim sudah kedaluwarsa. Coba lagi.";
     case "InvalidSignature": return "Izin claim tidak valid.";
+    case "NotRelayer": return "Relayer belum disetujui owner faucet.";
+    case "RecipientNotEOA": return "Alamat penerima harus wallet biasa, bukan kontrak.";
   }
   const raw = `${e?.shortMessage || ""} ${e?.message || ""}`.toLowerCase();
   if (e?.code === "INSUFFICIENT_FUNDS" || raw.includes("insufficient funds") ||
@@ -616,7 +648,7 @@ async function loadEvents() {
       logs = part.concat(logs);
     }
     const items = logs.map((l) => {
-      try { return { p: iface.parseLog(l), l }; } catch { return null; }
+      try { const p = iface.parseLog(l); return p && p.name !== "RelayedClaim" ? { p, l } : null; } catch { return null; }
     }).filter(Boolean).reverse().slice(0, 12);
 
     if (!items.length) { box.innerHTML = `<div class="empty">Belum ada aktivitas.</div>`; return; }
@@ -630,6 +662,7 @@ async function loadEvents() {
         case "Paused": type = "Pause"; who = p.args.account; break;
         case "Unpaused": type = "Unpause"; who = p.args.account; break;
         case "ClaimAmountChanged": type = "Ubah jumlah"; what = `${fmt(p.args.oldAmount)} → ${fmt(p.args.newAmount)} ETH`; break;
+        case "RelayerSet": type = p.args.allowed ? "Relayer on" : "Relayer off"; who = p.args.relayer; break;
         case "DailyCapChanged": type = "Ubah kuota"; what = `${p.args.oldCap} → ${p.args.newCap} /hari`; break;
         case "SignerChanged": type = p.args.newSigner === ethers.ZeroAddress ? "Verifikasi off" : "Verifikasi on"; who = p.args.newSigner; break;
       }
@@ -723,6 +756,7 @@ async function syncWallet() {
   const net = await browserProvider.getNetwork();
   onSepolia = net.chainId === CHAIN_ID;
   signer = account ? await browserProvider.getSigner() : null;
+  if (account && !$("glAddr").value) $("glAddr").value = account;
   await refresh();
 }
 
@@ -934,7 +968,71 @@ $("wdBtn").onclick = () => {
 
 attachListeners();
 
+// ── Claim tanpa gas (relayer) ──────────────────────────────────
+const GASLESS = /^https:\/\//.test(RELAYER_URL) && !TURNSTILE_SITE_KEY.startsWith("__") && CONFIGURED;
+let tsId = null, tsToken = null, glBusy = false;
+$("gasless").classList.toggle("show", GASLESS);
+
+function renderTurnstile() {
+  if (!GASLESS) return;
+  // cek fungsi render, bukan sekadar window.turnstile (elemen ber-id sama bisa muncul sebagai global)
+  if (typeof window.turnstile?.render !== "function") return setTimeout(renderTurnstile, 300);
+  tsId = window.turnstile.render("#tsBox", {
+    sitekey: TURNSTILE_SITE_KEY, theme: "dark",
+    callback: (t) => { tsToken = t; glNote(""); },
+    "expired-callback": () => { tsToken = null; },
+    "error-callback": () => { tsToken = null; glNote("Verifikasi gagal dimuat. Muat ulang halaman."); },
+  });
+}
+function glNote(t) { $("glNote").textContent = t || "\u00a0"; }
+function glReset() { tsToken = null; try { if (tsId !== null) window.turnstile.reset(tsId); } catch {} }
+
+$("glBtn").onclick = async () => {
+  if (glBusy) return;
+  const raw = ($("glAddr").value || "").trim();
+  if (!ethers.isAddress(raw)) return glNote("Alamat wallet tidak valid. Contoh: 0x4F43…4672");
+  const to = ethers.getAddress(raw);
+  // Cek dulu di kontrak supaya verifikasi tidak terbuang
+  try {
+    const c = new ethers.Contract(CONTRACT, ABI, readProvider);
+    const [next, remaining, paused] = await Promise.all([c.nextClaimAt(to), c.claimsRemainingToday(), c.paused()]);
+    const now = BigInt(Math.floor(Date.now() / 1000));
+    if (paused) return glNote("Faucet sedang di-pause.");
+    if (remaining === 0n) return glNote("Kuota hari ini habis. Dibuka lagi pukul 07:00 WIB.");
+    if (next > now) return glNote(`Alamat ini masih cooldown. Bisa claim lagi ${new Date(Number(next) * 1000).toLocaleString("id-ID")}.`);
+  } catch { /* RPC publik bermasalah: biarkan relayer yang memeriksa */ }
+  if (!tsToken) return glNote("Selesaikan verifikasi anti-bot di sebelah kolom alamat dulu.");
+
+  glBusy = true; $("glBtn").disabled = true; $("glBtn").textContent = "Memproses…";
+  const pending = toast("Claim tanpa gas: mengirim permintaan…", "pending", 0);
+  try {
+    const res = await fetch(RELAYER_URL.replace(/\/$/, "") + "/claim", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ address: to, turnstileToken: tsToken }),
+    });
+    const body = await res.json().catch(() => ({}));
+    if (!res.ok || !body.hash) throw new Error(body.error || `Relayer menolak (${res.status}).`);
+    pending.innerHTML = `Claim tanpa gas: menunggu konfirmasi blok…<br>${link(`tx/${body.hash}`, short(body.hash))}`;
+    const rc = await readProvider.waitForTransaction(body.hash, 1, 180000);
+    pending.remove();
+    if (rc && rc.status === 1) {
+      toast(`✓ 0.01 ETH terkirim ke ${short(to)} tanpa gas<br>${link(`tx/${body.hash}`, short(body.hash))}`, "success", 12000);
+      glNote(`Berhasil. Cek saldo di ${short(to)} (MetaMask: tab Tokens → filter jaringan Sepolia).`);
+    } else if (!rc) {
+      toast(`Masih diproses jaringan. Cek nanti di ${link(`tx/${body.hash}`, "Etherscan")}.`, "pending", 12000);
+    } else toast("Claim gagal on-chain.", "error");
+  } catch (e) {
+    pending.remove();
+    toast(`Claim tanpa gas gagal: ${e.message}`, "error", 12000);
+    glNote(e.message);
+  } finally {
+    glBusy = false; $("glBtn").disabled = false; $("glBtn").textContent = "Claim tanpa gas";
+    glReset(); refresh(); loadEvents();
+  }
+};
+
 // ── Mulai ──────────────────────────────────────────────────────
+renderTurnstile();
 // deteksi wallet didaftarkan setelah semua fungsi & variabel siap
 window.addEventListener("eip6963:announceProvider", (ev) => {
   const { info, provider } = ev.detail || {};

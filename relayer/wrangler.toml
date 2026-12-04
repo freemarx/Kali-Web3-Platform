@@ -1,0 +1,18 @@
+name = "kali-faucet-relayer"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+# Diisi setelah FaucetV3 di-deploy
+FAUCET_ADDRESS = "0x22A0CcE444e8AC2887979D91CFE3913466E3a381"
+CHAIN_ID = "11155111"
+# Halaman yang boleh memanggil relayer (pisahkan dengan koma). Tambahkan domain sendiri nanti.
+ALLOWED_ORIGINS = "https://freemarx.github.io"
+# Relayer berhenti melayani kalau saldonya di bawah ini (dalam ETH)
+MIN_RELAYER_BALANCE_ETH = "0.002"
+
+# Secrets (jangan ditulis di file ini):
+#   npx wrangler secret put RPC_URL
+#   npx wrangler secret put TURNSTILE_SECRET
+#   npx wrangler secret put RELAYER_PRIVATE_KEY

@@ -1,0 +1,15 @@
+{
+  "name": "kali-faucet-relayer",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
+  "dependencies": {
+    "viem": "^2.58.8"
+  },
+  "devDependencies": {
+    "wrangler": "^4.170.0"
+  }
+}
